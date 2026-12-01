@@ -163,7 +163,7 @@ def figure(wafer: int, values: dict, out_png: Path, out_csv: Path) -> None:
             # red positive, blue negative, stronger = further from 0, so colour and number always agree
             raw = [v for v, _ in vals.values()]
             lo, hi = (min(raw), max(raw)) if raw else (-1.0, 1.0)
-            cmap, norm = wm.zero_anchored_cmap(lo, hi)  # 5 values: plain linear
+            cmap, norm = wm.zero_anchored_cmap(lo, hi, raw)
             draw(ax, vals, 0.0, cmap, norm, signed=(base in ("dW", "dG")))
             ax.set_title(f"{label}{'*' if i == 1 else ''}", fontsize=TEXT + 3, pad=5)
             mean = means[q]

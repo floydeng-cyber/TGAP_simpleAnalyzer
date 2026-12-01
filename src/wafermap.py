@@ -64,16 +64,23 @@ def die_xy(chip: str) -> tuple[float, float]:
 
 def chip_values(rows, value) -> tuple[dict, dict]:
     """({chip: (deviation, n)}, {cell: median over chips}). A chip's deviation is the median over its cells of
-    (its value - that cell's median over the wafer's chips): every cell is compared with the same design on the
-    other chips, so which cells a chip happens to have (narrow or wide designs) does not move it."""
+    (its value - that cell's median over the OTHER chips of the wafer, at least 2 of them): every cell is compared
+    with the same design on the other chips, so which cells a chip happens to have does not move it, and the
+    chip's own value never sets its reference (a 5-chip median would give exact ties). cell_med uses all chips."""
     rows = [r for r in rows if np.isfinite(value(r))]
     cells = {}
     for r in rows:
-        cells.setdefault((r["grid_col"], r["grid_row"]), []).append(value(r))
-    cell_med = {k: float(np.median(v)) for k, v in cells.items() if len(v) >= 2}
+        cells.setdefault((r["grid_col"], r["grid_row"]), []).append((r["chip"], value(r)))
+    cell_med = {k: float(np.median([x for _, x in v])) for k, v in cells.items() if len(v) >= 2}
     out = {}
     for c in sorted({r["chip"] for r in rows}):
-        v = [value(r) - cell_med[k] for r in rows if r["chip"] == c and (k := (r["grid_col"], r["grid_row"])) in cell_med]
+        v = []
+        for r in rows:
+            k = (r["grid_col"], r["grid_row"])
+            if r["chip"] == c and k in cell_med:
+                others = [x for cc, x in cells[k] if cc != c]
+                if len(others) >= 2:
+                    v.append(value(r) - float(np.median(others)))
         if len(v) >= MIN_CELLS:
             out[c] = (float(np.median(v)), len(v))
     return out, cell_med
@@ -137,28 +144,84 @@ def strip(ax, wafers: list[int], mu: list[float], sd: list[float], ylabel: str) 
     ax.set_ylabel(ylabel, fontsize=TEXT + 1)
 
 
-# multi-hue ramps (several distinguishable hues instead of shades of one), light near 0, none near black
-REDS = LinearSegmentedColormap.from_list("pos", ["#fff7bc", "#fec44f", "#fb8d3c", "#e6392a", "#b30f5e"])
-BLUES = LinearSegmentedColormap.from_list("neg", ["#f1f9c9", "#a6dba0", "#4fc1b5", "#2b8cbe", "#28489c"])
-BOTH = LinearSegmentedColormap.from_list("both", ["#28489c", "#2b8cbe", "#a6dba0", "#f3f1ee", "#fec44f", "#e6392a",
-                                                  "#b30f5e"])
+# one hue per sign (red positive, blue negative), from nearly white to deep; white block text takes over on the dark half
+REDS = LinearSegmentedColormap.from_list("pos", ["#fff3ec", "#fcc5ae", "#f58468", "#d93a2f", "#a40f1c", "#5c0010"])
+BLUES = LinearSegmentedColormap.from_list("neg", ["#eff6fc", "#bcd9ee", "#72b0dc", "#2f7fc0", "#0f4f96", "#052a5c"])
+BOTH = LinearSegmentedColormap.from_list("both", ["#052a5c", "#0f4f96", "#2f7fc0", "#72b0dc", "#bcd9ee", "#f5f3f0",
+                                                  "#fcc5ae", "#f58468", "#d93a2f", "#a40f1c", "#5c0010"])
+
+
+MERGE_NM = 1.0  # medians closer than this are quantisation noise: one colour step
+MIN_STEP = 0.75  # every step keeps at least this share of the pure-rank step
+MAX_TRUE = 0.30  # largest share of true spacing blended into the rank spacing
+
+
+def _clusters(vals: list[float]) -> list[tuple[float, float]]:
+    """Sorted values -> (lo, hi) groups; a value joins the open group while within MERGE_NM of the group's first."""
+    out: list[list[float]] = []
+    for v in sorted(vals):
+        if out and v - out[-1][0] < MERGE_NM:
+            out[-1][1] = v
+        else:
+            out.append([v, v])
+    return [(a, b) for a, b in out]
+
+
+def _side(vals: list[float], p_lo: float, p_hi: float, anchor_lo=None, anchor_hi=None):
+    """Positions in [p_lo, p_hi] for the distinct steps of one side. anchor_lo / anchor_hi: a value pinned to p_lo /
+    p_hi (the neutral 0). Returns [(value_lo, value_hi, pos)], strictly increasing in pos across groups."""
+    groups = [(a, b) for a, b in _clusters(vals)]
+    if anchor_lo is not None:
+        groups = [(anchor_lo, anchor_lo)] + groups
+    if anchor_hi is not None:
+        groups = groups + [(anchor_hi, anchor_hi)]
+    k = len(groups)
+    if k == 1:
+        return [(groups[0][0], groups[0][1], 0.5 * (p_lo + p_hi))]
+    reps = np.array([0.5 * (a + b) for a, b in groups])
+    rank = np.linspace(0, 1, k)
+    span = reps[-1] - reps[0]
+    lin = (reps - reps[0]) / span if span > 1e-12 else rank
+    best = rank
+    for a in np.arange(MAX_TRUE, -1e-9, -0.05):
+        pos = (1 - a) * rank + a * lin
+        if np.diff(pos).min() >= MIN_STEP / (k - 1) - 1e-12:
+            best = pos
+            break
+    return [(g[0], g[1], p_lo + (p_hi - p_lo) * p) for g, p in zip(groups, best)]
 
 
 class RankNorm(Normalize):
-    """Colour by where a value sits among the plotted values, not by its distance along [vmin, vmax]: equal steps
-    of colour between neighbouring values, so one far-off wafer (W5) no longer squeezes the others into a sliver
-    of the ramp. Linear between the distinct values (blended half-and-half with the plain linear scale, which keeps
-    big gaps looking bigger than small ones)."""
+    """Colour position of a value in [0, 1] of the ramp: the distinct values (medians closer than 1 nm count as one)
+    are spread over the whole ramp in equal steps (rank spacing), with at most 30 % true spacing blended in as long
+    as no step falls below 75 % of the equal step. Strictly ordered, min at the ramp start, max at its end, equal
+    values the same colour. Rows crossing 0 keep 0 at the neutral colour (the ramp's own position of 0) and treat
+    the negative and positive sides separately."""
 
     def __init__(self, values, vmin, vmax):
         super().__init__(vmin, vmax)
-        self._xs = np.unique(np.r_[vmin, np.asarray(values, float), vmax])
-        self._ys = np.linspace(0, 1, len(self._xs)) if len(self._xs) > 1 else np.array([0.5])
+        v = np.asarray([x for x in values if np.isfinite(x)], float)
+        v = np.unique(np.r_[v, vmin, vmax])
+        if vmin < 0 < vmax:
+            p0 = -vmin / (vmax - vmin)
+            neg = _side([x for x in v if x < 0], 0.0, p0, anchor_hi=0.0)
+            pos = _side([x for x in v if x > 0], p0, 1.0, anchor_lo=0.0)
+            steps = neg + pos[1:]
+        else:
+            steps = _side(list(v), 0.0, 1.0)
+        xs, ys = [], []
+        for a, b, p in steps:
+            xs += [a, b]
+            ys += [p, p]
+        self._xs, self._ys = np.array(xs), np.array(ys)
+        if len(steps) == 1:
+            self._xs, self._ys = np.array([vmin, vmax]), np.array([steps[0][2]] * 2)
+        else:
+            self._xs[0], self._xs[-1] = min(self._xs[0], vmin), max(self._xs[-1], vmax)
 
     def __call__(self, value, clip=None):
         v = np.ma.asarray(value, float)
-        lin = (v - self.vmin) / max(self.vmax - self.vmin, 1e-9)
-        return np.ma.masked_invalid(0.5 * np.interp(v, self._xs, self._ys) + 0.5 * lin)
+        return np.ma.masked_invalid(np.interp(v, self._xs, self._ys))
 
     def inverse(self, value):
         grid = np.linspace(self.vmin, self.vmax, 2001)
@@ -174,14 +237,14 @@ def zero_anchored_cmap(vmin: float, vmax: float, values=None) -> tuple[LinearSeg
     the colours change fast. Where the values cross 0: cool | pale | warm around 0, linear."""
     if vmax - vmin < 1e-9:
         vmin, vmax = vmin - 1.0, vmax + 1.0
-    norm = RankNorm(values, vmin, vmax) if values is not None and len(values) > 2 else Normalize(vmin, vmax)
+    norm = RankNorm(values, vmin, vmax) if values is not None and len(values) else Normalize(vmin, vmax)
     if vmin >= 0:
         return REDS, norm
     if vmax <= 0:
         return BLUES.reversed(), norm  # the most negative value is the strongest blue
     m = max(abs(vmin), abs(vmax))
     sub = LinearSegmentedColormap.from_list("sub", BOTH(np.linspace(0.5 + 0.5 * vmin / m, 0.5 + 0.5 * vmax / m, 256)))
-    return sub, Normalize(vmin, vmax)
+    return sub, norm
 
 
 def _fmt_end(v: float, signed: bool = True) -> str:

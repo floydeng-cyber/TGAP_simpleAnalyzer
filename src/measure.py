@@ -54,6 +54,10 @@ def line_width(structure: str, merged) -> bool:
 
 MIN_SAMPLES = 20  # rows or columns a width needs
 
+# Geometry the last successful measurement used (which rows/columns its Width and Gap came from), for sidewall.py.
+# Filled by tgap, ete, flg and tcl on success only; the caller clears it before measuring. Nothing here changes a result.
+PROBE: dict = {}
+
 
 def runs(line: np.ndarray, min_len: int = 1) -> list[tuple[int, int]]:
     """(start, stop) of each run of True in a 1-D bool array; stop is exclusive."""
@@ -296,7 +300,7 @@ def tgap(mask: np.ndarray, nm: float, n_traces: int, tongue: bool = False) -> di
         stub = True
 
     # --- Gap: each H trace's tip to V; an H trace and V are one piece where a neck joins them
-    gaps, joined, h_widths = [], 0, []
+    gaps, joined, h_widths, probe_h = [], 0, [], []
     for r0, r1 in bands:
         h_id = band_id((r0, r1))
         if h_id == 0:
@@ -360,6 +364,8 @@ def tgap(mask: np.ndarray, nm: float, n_traces: int, tongue: bool = False) -> di
         tip_x = xs[-1] + 1 if len(xs) else x_tip
         thick = thickness(hb, yc, range(5, max(6, tip_x - max(r1 - r0, 15))))
         h_widths += thick
+        probe_h.append({"comp": hb, "yc": yc, "tip": tip_x, "cols": range(5, max(6, tip_x - max(r1 - r0, 15))),
+                        "band": (r0, r1)})
     connected = joined > 0
     if not connected and min(gaps) <= 0:  # a tip at or past V: V was found in the wrong place
         return bad("tip beyond vertical trace")
@@ -372,11 +378,14 @@ def tgap(mask: np.ndarray, nm: float, n_traces: int, tongue: bool = False) -> di
             # Use vrun_orig_start (not widened vrun[0]) to find where the tongue enters the U
             x_end = max(6, vrun_orig_start - 2 * max(r1 - r0, 15))
             h_widths = thickness(hb, yc, range(5, x_end))
+            probe_h = [{"comp": hb, "yc": yc, "tip": None, "cols": range(5, x_end), "band": (r0, r1)}]
         if len(h_widths) < max(5, MIN_SAMPLES // 4):  # tongue can be much shorter when thick (post-etch)
             return bad("tongue too short")
         width = float(np.median(h_widths)) * nm
     else:
         width = np.nan if stub else float(np.median(v_widths)) * nm
+    PROBE.clear()
+    PROBE.update({"h": probe_h, "merged": merged, "connected": connected, "bands": bands})
     return {"ok": True, "why": "", "connected": connected, "merged": merged, "width": width, "gap": gap}
 
 
@@ -432,6 +441,7 @@ def ete(mask: np.ndarray, nm: float, n_pairs: int, block: bool = False) -> dict:
                            {piece(b, 1) for b in lbs} - {0}, {piece(b, w - 2) for b in rbs} - {0}))
         merged = len(groups) < n_pairs
     gaps, joined, widths = [], 0, []
+    wlines, tips = [], []  # geometry for sidewall.py: (comp, centre row, columns) of each line in Width; (left, right, row) of each gap
     for lb, rb, lids, rids in groups:
         if not lids or not rids:
             return bad("missing line")
@@ -443,7 +453,9 @@ def ete(mask: np.ndarray, nm: float, n_pairs: int, block: bool = False) -> dict:
             comp = np.isin(lab, list(lids)) & band_rows[:, None]
             yc = centre_line(comp, r0, r1, 5, w // 4)
             if 0 < r0 and r1 < h:  # not cut by the top or bottom image edge (see below)
-                widths += thickness(comp, yc, list(range(5, w // 4)) + list(range(3 * w // 4, w - 5)))
+                cols = list(range(5, w // 4)) + list(range(3 * w // 4, w - 5))
+                widths += thickness(comp, yc, cols)
+                wlines.append((comp, yc, cols))
             continue
         lm, rm = np.isin(lab, list(lids)) & band_rows[:, None], np.isin(lab, list(rids)) & band_rows[:, None]
         if block:  # the holes of a ragged mask would cut a line's thickness short
@@ -469,8 +481,10 @@ def ete(mask: np.ndarray, nm: float, n_pairs: int, block: bool = False) -> dict:
                 joined += 1
                 if not cut_l:
                     widths += thickness(lm, yl, range(5, max(6, lx - margin)))
+                    wlines.append((lm, yl, range(5, max(6, lx - margin))))
                 if not cut_r:
                     widths += thickness(rm, yr, range(min(w - 6, rx + margin), w - 5))
+                    wlines.append((rm, yr, range(min(w - 6, rx + margin), w - 5)))
                 continue
             xl, xr = np.flatnonzero(lm[yc]), np.flatnonzero(rm[yc])
             if not len(xl) or not len(xr) or xr[0] <= xl[-1]:
@@ -484,10 +498,13 @@ def ete(mask: np.ndarray, nm: float, n_pairs: int, block: bool = False) -> dict:
         tip_l = xl[-1] + 1 if len(xl) else lx
         tip_r = xr[0] if len(xr) else rx
         gaps.append(float(tip_r - tip_l) * nm)
+        tips.append((lm, rm, yc))
         if not cut_l:
             widths += thickness(lm, yl, range(5, max(6, tip_l - margin)))
+            wlines.append((lm, yl, range(5, max(6, tip_l - margin))))
         if not cut_r:
             widths += thickness(rm, yr, range(min(w - 6, tip_r + margin), w - 5))
+            wlines.append((rm, yr, range(min(w - 6, tip_r + margin), w - 5)))
     connected = joined > 0
     if len(widths) < max(5, MIN_SAMPLES // 4):  # relaxed: thick merged blocks have fewer samples
         if not merged:
@@ -496,6 +513,8 @@ def ete(mask: np.ndarray, nm: float, n_pairs: int, block: bool = False) -> dict:
     else:
         # Output width even when merged (it's a block width, but still useful for tracking changes)
         width = float(np.median(widths)) * nm
+    PROBE.clear()
+    PROBE.update({"lines": wlines, "tips": tips, "merged": merged, "connected": connected})
     return {"ok": True, "why": "", "connected": connected, "merged": merged, "width": width,
             "gap": 0.0 if connected else float(np.mean(gaps))}
 
@@ -506,7 +525,7 @@ def ete(mask: np.ndarray, nm: float, n_pairs: int, block: bool = False) -> dict:
 def track_down(mask: np.ndarray, y0: int, y1: int, pick) -> list[int]:
     """Widths of one vertical line from row y0 to y1: `pick` chooses its run on row y0, then each row takes the
     run that overlaps the previous one."""
-    widths, prev = [], None
+    widths, prev, track = [], None, []
     for y in range(y0, y1):
         rs = runs(mask[y], min_len=2)
         if prev is None:
@@ -519,6 +538,8 @@ def track_down(mask: np.ndarray, y0: int, y1: int, pick) -> list[int]:
                 break
             prev = max(nxt, key=lambda r: min(r[1], prev[1]) - max(r[0], prev[0]))
         widths.append(prev[1] - prev[0])
+        track.append((y, prev))
+    PROBE["track"] = track
     return widths
 
 
