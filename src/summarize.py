@@ -1,8 +1,13 @@
-"""Step 5: summary table and figures from OUT/metrics.csv; prints the agreement with Hitachi.
+"""Step 5: summary table and figures of Width and Gap from OUT/metrics.csv; prints the agreement with Hitachi.
+
+Width is the vertical trace's line width; Gap is the separation between the horizontal trace's tip and the
+vertical trace. Gap statistics use only sites where the two traces are separate before and after etch.
 
 Writes to OUT:
-  summary_by_design.csv   medians per design width, and gaps per design gap
-  figures/fig_*.png       CD vs design, edge movement, gap vs design, BinDev heatmap, Hitachi check
+  summary_by_grid.csv     mean and SD of Width per grid column, and of Gap per grid row
+  figures/width.png       Width per grid column, pre- and post-etch
+  figures/gap.png         Gap per grid row, pre- and post-etch
+  figures/hitachi.png     post-etch Width and Gap vs Hitachi's
 """
 
 import csv
@@ -12,15 +17,30 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
-from matplotlib.colors import LinearSegmentedColormap  # noqa: E402
 
 import config  # noqa: E402
 
-WIDTHS, GAPS = config.WIDTHS, config.GAPS
-# reference chart palette (light): categorical slots 1-3 (valid for any pairing), text and surface tokens
-SURFACE, INK, INK2, GRID = "#fcfcfb", "#0b0b0b", "#52514e", "#e4e3df"
-C1, C2, C3 = "#2a78d6", "#eb6834", "#1baf7a"
-SEQ = ["#f4f8fd", "#d6e6f8", "#a9cbf0", "#6fa6e4", "#3b7fd2", "#1f5fae", "#13427c"]
+GRID = config.GRID
+# Plot style: white background, closed thin frame, inward major ticks on the bottom and left only, no minor ticks,
+# thin lines, open markers, capped error bars, a narrow sans face (Arial). Figures are sized so that 8-9 pt text
+# takes about as much of the canvas as in a journal page, which keeps them from looking crowded.
+# Pre- and post-etch differ by marker shape as well as colour, so the figures also read in greyscale.
+PRE = dict(color="#1a1a1a", marker="o", label="Pre-etch (resist)")
+POST = dict(color="#b2182b", marker="s", label="Post-etch (Si)")
+SITE = "#2c5d8f"  # structures in the Hitachi comparison
+REF = dict(color="#8c8c8c", linewidth=0.8, linestyle=(0, (5, 3)), zorder=1)  # reference line: where the measured value equals Hitachi's
+NOTE = "#555555"  # secondary text: statistics notes
+STYLE = {
+    "font.family": "sans-serif", "font.sans-serif": ["Arial", "Helvetica", "DejaVu Sans"],
+    "font.size": 9, "axes.labelsize": 9, "axes.titlesize": 9,
+    "xtick.labelsize": 8, "ytick.labelsize": 8, "legend.fontsize": 8,
+    "axes.linewidth": 0.7, "axes.edgecolor": "#1a1a1a", "axes.facecolor": "#ffffff", "axes.labelpad": 5,
+    "figure.facecolor": "#ffffff", "savefig.facecolor": "#ffffff",
+    "xtick.direction": "in", "ytick.direction": "in", "xtick.top": False, "ytick.right": False,
+    "xtick.major.size": 3.5, "ytick.major.size": 3.5, "xtick.major.width": 0.7, "ytick.major.width": 0.7,
+    "xtick.minor.visible": False, "ytick.minor.visible": False, "xtick.major.pad": 4, "ytick.major.pad": 4,
+    "legend.frameon": False, "legend.handlelength": 2.2, "legend.borderaxespad": 0.8, "legend.labelspacing": 0.45,
+}
 
 
 def num(x) -> float:
@@ -35,173 +55,125 @@ def col(rows, k):
     return [num(r.get(k)) for r in rows]
 
 
-def nanmed(v) -> float:
-    v = [x for x in v if np.isfinite(x)]
-    return float(np.median(v)) if v else float("nan")
+def mean_sd(v) -> tuple[float, float]:
+    """Mean and sample standard deviation of the finite values."""
+    v = np.asarray([x for x in v if np.isfinite(x)])
+    return (float(v.mean()), float(v.std(ddof=1)) if len(v) > 1 else float("nan")) if len(v) else (float("nan"),) * 2
 
 
-def style(ax, title, xlabel, ylabel):
-    ax.set_facecolor(SURFACE)
-    ax.set_title(title, color=INK, fontsize=11, loc="left")
-    ax.set_xlabel(xlabel, color=INK2, fontsize=9)
-    ax.set_ylabel(ylabel, color=INK2, fontsize=9)
-    ax.tick_params(colors=INK2, labelsize=8, length=0)
-    ax.grid(True, color=GRID, linewidth=0.8)
-    ax.set_axisbelow(True)
-    for s in ax.spines.values():
-        s.set_visible(False)
+def stats(rows, keys) -> dict:
+    out = {}
+    for k in keys:
+        out[f"{k}_mean"], out[f"{k}_sd"] = mean_sd(col(rows, k))
+    return out
 
 
-def series(ax, xs, groups, color, label, offset=0.0):
-    """Median with IQR bars per x, joined by a 2px line, with a direct label at the right end."""
-    stats = []
-    for g in groups:
-        v = np.asarray([x for x in g if np.isfinite(x)])
-        stats.append(np.percentile(v, [25, 50, 75]) if len(v) else [np.nan] * 3)
-    q1, m, q3 = np.array(stats).T
-    x = np.asarray(xs, float) + offset
-    ax.errorbar(x, m, yerr=[m - q1, q3 - m], color=color, linewidth=2, marker="o", markersize=7,
-                markeredgecolor=SURFACE, markeredgewidth=2, capsize=0, elinewidth=1.5, label=label)
-    if np.isfinite(m[-1]):
-        ax.annotate(label, (x[-1], m[-1]), xytext=(8, 0), textcoords="offset points", va="center", color=INK, fontsize=8)
+def axes(ax, xlabel, ylabel, title=None):
+    ax.set_xlabel(xlabel)
+    ax.set_ylabel(ylabel)
+    if title:
+        ax.set_title(title, loc="left")
+
+
+def series(ax, xs, groups, style):
+    """Mean of each group at its exact x, with +-1 SD error bars: thin line, open marker, capped bars."""
+    m, sd = np.array([mean_sd(g) for g in groups]).T
+    ax.errorbar(np.asarray(xs, float), m, yerr=sd, color=style["color"], marker=style["marker"], label=style["label"],
+                linewidth=0.8, markersize=5, markerfacecolor="none", markeredgewidth=0.8,
+                elinewidth=0.8, capsize=2.5, capthick=0.8)
+
+
+def grid_plot(groups_pre, groups_post, name, xlabel, n_note, path):
+    fig, ax = plt.subplots(figsize=(5.0, 3.9))
+    axes(ax, xlabel, f"Measured {name.lower()} (nm)")
+    series(ax, GRID, groups_pre, PRE)
+    series(ax, GRID, groups_post, POST)
+    ax.set_xticks(GRID)
+    ax.set_xlim(GRID[0] - 0.5, GRID[-1] + 0.5)
+    ax.legend(loc="lower right")
+    # what the points and bars are: a note above the frame, apart from the legend
+    ax.text(0, 1.02, f"Points: mean; bars: ±1 SD; {n_note}", transform=ax.transAxes, ha="left", va="bottom",
+            fontsize=8, color=NOTE)
+    save(fig, path)
 
 
 def save(fig, name):
     fig.tight_layout()
-    fig.savefig(config.out("figures", name), dpi=160)
+    fig.savefig(config.out("figures", name), dpi=300, bbox_inches="tight", pad_inches=0.08)
     plt.close(fig)
+
+
+def agreement(ours, theirs) -> dict:
+    s = np.isfinite(ours) & np.isfinite(theirs)
+    d = ours[s] - theirs[s]
+    return {"n": int(s.sum()), "offset": float(d.mean()), "sd": float(d.std(ddof=1)),
+            "r": float(np.corrcoef(ours[s], theirs[s])[0, 1])}
 
 
 def main() -> None:
     rows = list(csv.DictReader(open(config.OUT / "metrics.csv")))
     ok = [r for r in rows if r["pre_ok"] == "True" and r["post_ok"] == "True"]
     sep = [r for r in ok if r["pre_connected"] == "False" and r["post_connected"] == "False"]
-    by_w = lambda k, rs=ok: [col([r for r in rs if int(r["design_width_nm"]) == w], k) for w in WIDTHS]  # noqa: E731
-    by_g = lambda k, rs: [col([r for r in rs if int(r["design_gap_nm"]) == g], k) for g in GAPS]  # noqa: E731
-    half = lambda k: [[v / 2 for v in g] for g in by_w(k)]  # noqa: E731
+    by_c = lambda k: [col([r for r in ok if int(r["grid_col"]) == c], k) for c in GRID]  # noqa: E731
+    by_r = lambda k: [col([r for r in sep if int(r["grid_row"]) == g], k) for g in GRID]  # noqa: E731
 
-    # ---------- tables
-    keys_w = ["pre_v_cd", "pre_h_cd", "post_v_inner_cd", "post_h_inner_cd", "post_v_cd", "post_h_cd", "hitachi_width_nm",
-              "d_v_cd_bottom", "d_h_cd_bottom", "d_v_cd_top", "d_h_cd_top", "d_tip_extension",
-              "pre_v_lwr3s", "post_v_lwr3s", "pre_h_lwr3s", "post_h_lwr3s", "pre_tip_radius", "post_tip_radius",
-              "cmp_dev_bindev", "cmp_iou", "cmp_hausdorff"]
-    keys_g = ["pre_gap", "post_gap", "d_gap", "hitachi_gap_nm"]
+    # ---------- table
     table_w, table_g = [], []
-    for w in WIDTHS:
-        rs = [r for r in ok if int(r["design_width_nm"]) == w]
-        table_w.append({"design_width_nm": w, "n": len(rs), **{k: nanmed(col(rs, k)) for k in keys_w}})
-    for g in GAPS:
-        rs = [r for r in ok if int(r["design_gap_nm"]) == g]
-        s = [r for r in rs if r in sep]
-        table_g.append({"design_gap_nm": g, "n_separated": len(s), **{k: nanmed(col(s, k)) for k in keys_g},
+    for c in GRID:
+        rs = [r for r in ok if int(r["grid_col"]) == c]
+        table_w.append({"grid_col": c, "n": len(rs),
+                        **stats(rs, ("pre_width", "post_width", "d_width", "hitachi_post_width"))})
+    for g in GRID:
+        rs = [r for r in ok if int(r["grid_row"]) == g]
+        s = [r for r in sep if int(r["grid_row"]) == g]
+        table_g.append({"grid_row": g, "n_separated": len(s),
+                        **stats(s, ("pre_gap", "post_gap", "d_gap", "hitachi_post_gap")),
                         "n_neck_pre": sum(r["pre_connected"] == "True" for r in rs),
                         "n_neck_post": sum(r["post_connected"] == "True" for r in rs)})
-    with open(config.out("summary_by_design.csv"), "w", newline="") as f:
+    with open(config.out("summary_by_grid.csv"), "w", newline="") as f:
         w = csv.writer(f)
         for table in (table_w, table_g):
             w.writerow(table[0].keys())
-            w.writerows([[f"{v:.{3 if k in ('cmp_dev_bindev', 'cmp_iou') else 1}f}" if isinstance(v, float) else v
-                          for k, v in r.items()] for r in table])
+            w.writerows([[f"{v:.1f}" if isinstance(v, float) else v for v in r.values()] for r in table])
             w.writerow([])
 
-    # ---------- agreement with Hitachi (post-etch footprint CD vs Hitachi's line width, and gaps)
-    hrows = [r for r in rows if r["post_ok"] == "True" and np.isfinite(num(r["hitachi_width_nm"]))]
-    hit = np.array(col(hrows, "hitachi_width_nm"))
-    wd = np.array(col(hrows, "design_width_nm"))
-
-    def agreement(ours, theirs):
-        s = np.isfinite(ours) & np.isfinite(theirs)
-        d = ours[s] - theirs[s]
-        return {"offset": float(np.median(d)), "sd": float(1.4826 * np.median(np.abs(d - np.median(d)))),
-                "r": float(np.corrcoef(ours[s], theirs[s])[0, 1]), "s": s}
-
-    hitachi = {}
-    for t in ("v", "h"):
-        ours = np.array(col(hrows, f"post_{t}_cd"))
-        a = agreement(ours, hit)
-        # within-design-width correlation: the trace that tracks Hitachi best is the one Hitachi measured
-        resid = lambda y: y - np.polyval(np.polyfit(wd[a["s"]], y, 1), wd[a["s"]])  # noqa: E731
-        a["residual_r"] = float(np.corrcoef(resid(ours[a["s"]]), resid(hit[a["s"]]))[0, 1])
-        hitachi[t] = a
-    go = np.array(col(hrows, "post_gap"))
-    hitachi["gap"] = agreement(np.where(go > 0, go, np.nan), np.array(col(hrows, "hitachi_gap_nm")))
+    # ---------- agreement with Hitachi (post-etch)
+    post = [r for r in rows if r["post_ok"] == "True"]
+    width_ours, width_hit = np.array(col(post, "post_width")), np.array(col(post, "hitachi_post_width"))
+    gap_ours = np.array(col(post, "post_gap"))
+    gap_ours = np.where(gap_ours > 0, gap_ours, np.nan)  # a neck has no Gap to compare
+    gap_hit = np.array(col(post, "hitachi_post_gap"))
+    hitachi = {"Width": agreement(width_ours, width_hit), "Gap": agreement(gap_ours, gap_hit)}
 
     # ---------- figures
-    plt.rcParams.update({"font.family": "DejaVu Sans", "figure.facecolor": SURFACE, "savefig.facecolor": SURFACE})
+    plt.rcParams.update(STYLE)
+    n_c = f"n = {min(map(len, by_c('post_width')))}–{max(map(len, by_c('post_width')))} structures per column"
+    n_r = f"n = {min(map(len, by_r('post_gap')))}–{max(map(len, by_r('post_gap')))} structures per row"
+    grid_plot(by_c("pre_width"), by_c("post_width"), "Width", "Grid column", n_c, "width.png")
+    grid_plot(by_r("pre_gap"), by_r("post_gap"), "Gap", "Grid row", n_r, "gap.png")
 
-    fig, axes = plt.subplots(1, 2, figsize=(11, 4.4), sharey=True)
-    for ax, t, name in ((axes[0], "v", "Vertical trace"), (axes[1], "h", "Horizontal trace")):
-        style(ax, f"{name}: CD vs design width", "Design width (nm)", "CD (nm), median and IQR")
-        ax.plot([130, 420], [130, 420], color=INK2, linewidth=1, linestyle=(0, (4, 3)))
-        ax.annotate("design spec", (410, 410), xytext=(-4, 6), textcoords="offset points", ha="right", color=INK2, fontsize=8)
-        series(ax, WIDTHS, by_w(f"post_{t}_cd"), C2, "Post-etch bottom", -3)
-        series(ax, WIDTHS, by_w(f"pre_{t}_cd"), C1, "Pre-etch (resist)", 0)
-        series(ax, WIDTHS, by_w(f"post_{t}_inner_cd"), C3, "Post-etch top", 3)
-        ax.set_xticks(WIDTHS)
-        ax.set_xlim(130, 470)
-    axes[0].legend(loc="upper left", frameon=False, fontsize=8, labelcolor=INK)
-    save(fig, "width_comp.png")
+    fig, axs = plt.subplots(1, 2, figsize=(9.0, 4.4), gridspec_kw={"wspace": 0.35})
+    for ax, tag, name, ours, hit in ((axs[0], "a", "Width", width_ours, width_hit), (axs[1], "b", "Gap", gap_ours, gap_hit)):
+        a = hitachi[name]
+        axes(ax, f"Hitachi SEM {name.lower()} (nm)", f"Measured {name.lower()} (nm)")
+        ax.text(-0.16, 1.02, tag, transform=ax.transAxes, fontsize=11, fontweight="bold", va="bottom")
+        ax.text(0, 1.02, f"Post-etch {name.lower()}", transform=ax.transAxes, va="bottom")
+        s = np.isfinite(ours) & np.isfinite(hit)
+        lo, hi = min(ours[s].min(), hit[s].min()), max(ours[s].max(), hit[s].max())
+        pad = 0.06 * (hi - lo)
+        lo, hi = lo - pad, hi + pad
+        ax.plot([lo, hi], [lo, hi], label="Same as Hitachi", **REF)
+        ax.scatter(hit[s], ours[s], s=12, facecolors="none", edgecolors=SITE, linewidths=0.6, zorder=2,
+                   label=f"Structure (n = {a['n']})")
+        ax.set_xlim(lo, hi)
+        ax.set_ylim(lo, hi)
+        ax.set_aspect("equal")
+        ax.legend(loc="upper left")
+        note = f"r = {a['r']:.3f}\nmean offset = {a['offset']:+.1f} ± {a['sd']:.1f} nm"
+        ax.text(0.96, 0.04, note.replace("-", "\u2212"), transform=ax.transAxes,
+                ha="right", va="bottom", fontsize=8, color=NOTE, linespacing=1.4)
+    save(fig, "hitachi.png")
 
-    fig, axes = plt.subplots(1, 2, figsize=(11, 4.2), sharey=True)
-    style(axes[0], "Bottom edge movement", "Design width (nm)", "Outward movement (nm), median and IQR")
-    series(axes[0], WIDTHS, half("d_v_cd_bottom"), C1, "Vertical trace side", -4)
-    series(axes[0], WIDTHS, half("d_h_cd_bottom"), C2, "Horizontal trace side", 0)
-    series(axes[0], WIDTHS, by_w("d_tip_extension"), C3, "Tip (toward V)", 4)
-    style(axes[1], "Top edge movement", "Design width (nm)", "")
-    series(axes[1], WIDTHS, half("d_v_cd_top"), C1, "Vertical trace side", -3)
-    series(axes[1], WIDTHS, half("d_h_cd_top"), C2, "Horizontal trace side", 3)
-    for ax in axes:
-        ax.axhline(0, color=INK2, linewidth=1)
-        ax.set_xticks(WIDTHS)
-        ax.set_xlim(130, 490)
-    axes[0].legend(loc="center right", frameon=False, fontsize=8, labelcolor=INK)
-    save(fig, "width_edge_shift.png")
-
-    fig, ax = plt.subplots(figsize=(6.2, 4.4))
-    style(ax, "Gap vs design gap", "Design gap (nm)", "Gap (nm), median and IQR")
-    ax.plot([130, 420], [130, 420], color=INK2, linewidth=1, linestyle=(0, (4, 3)))
-    series(ax, GAPS, by_g("pre_gap", sep), C1, "Pre-etch", -3)
-    series(ax, GAPS, by_g("post_gap", sep), C2, "Post-etch (bottom)", 3)
-    ax.set_xticks(GAPS)
-    ax.set_xlim(130, 480)
-    ax.legend(loc="upper left", frameon=False, fontsize=8, labelcolor=INK)
-    save(fig, "neck_comp.png")
-
-    heat = np.array([[nanmed([num(r["cmp_dev_bindev"]) for r in ok if int(r["design_gap_nm"]) == g and int(r["design_width_nm"]) == w])
-                      for w in WIDTHS] for g in GAPS])
-    fig, ax = plt.subplots(figsize=(6.4, 5))
-    im = ax.imshow(heat, cmap=LinearSegmentedColormap.from_list("seq", SEQ), origin="lower")
-    for i in range(6):
-        for j in range(6):
-            if np.isfinite(heat[i, j]):
-                ax.text(j, i, f"{heat[i, j]:.3f}", ha="center", va="center", fontsize=8,
-                        color=INK if heat[i, j] < np.nanpercentile(heat, 60) else "#ffffff")
-    ax.set_xticks(range(6), WIDTHS)
-    ax.set_yticks(range(6), GAPS)
-    ax.set_xlabel("Design width (nm)", color=INK2, fontsize=9)
-    ax.set_ylabel("Design gap (nm)", color=INK2, fontsize=9)
-    ax.set_title("BinDev deviation, pre vs aligned post (median over chips)", color=INK, fontsize=10, loc="left")
-    ax.tick_params(colors=INK2, labelsize=8, length=0)
-    for s_ in ax.spines.values():
-        s_.set_visible(False)
-    cb = fig.colorbar(im, ax=ax, shrink=0.8)
-    cb.outline.set_visible(False)
-    cb.ax.tick_params(colors=INK2, labelsize=8, length=0)
-    save(fig, "dev_heatmap.png")
-
-    fig, ax = plt.subplots(figsize=(6.2, 5))
-    style(ax, "Post-etch footprint CD vs Hitachi CD-SEM", "Hitachi line width (nm)", "Our footprint CD (nm)")
-    lo, hi = np.nanmin(hit) - 20, np.nanmax(hit) + 20
-    ax.plot([lo, hi], [lo, hi], color=INK2, linewidth=1, linestyle=(0, (4, 3)))
-    ax.annotate("equal", (hi, hi), xytext=(-4, 4), textcoords="offset points", ha="right", color=INK2, fontsize=8)
-    for t, c, name in (("h", C1, "Horizontal trace"), ("v", C2, "Vertical trace")):
-        ax.scatter(hit, col(hrows, f"post_{t}_cd"), s=22, color=c, edgecolors=SURFACE, linewidths=1,
-                   label=f"{name}: offset {hitachi[t]['offset']:+.0f} nm, r={hitachi[t]['r']:.3f}")
-    ax.legend(loc="upper left", frameon=False, fontsize=8, labelcolor=INK)
-    save(fig, "hitachi_comp.png")
-
-    print(f"summarize: {len(ok)}/{len(rows)} sites measurable; BinDev Dev median {nanmed(col(ok, 'cmp_dev_bindev')):.3f}")
-    for k, name in (("v", "vertical trace CD"), ("h", "horizontal trace CD"), ("gap", "gap")):
-        a = hitachi[k]
-        extra = f", within-width r={a['residual_r']:.2f}" if "residual_r" in a else ""
-        print(f"summarize: vs Hitachi, {name}: r={a['r']:.3f}, offset {a['offset']:+.1f} nm, SD {a['sd']:.1f} nm{extra}")
+    print(f"summarize: {len(ok)}/{len(rows)} structures measurable before and after etch, {len(sep)} with a Gap both times")
+    for name, a in hitachi.items():
+        print(f"summarize: vs Hitachi, {name}: {a['n']} structures, r={a['r']:.3f}, offset {a['offset']:+.1f} nm, SD {a['sd']:.1f} nm")

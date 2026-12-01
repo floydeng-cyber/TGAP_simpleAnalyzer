@@ -1,14 +1,19 @@
-"""Step 3: trains the U-Net on the classical masks that passed QC, pre- and post-etch images together.
+"""Step 3 (all runs): trains the U-Net on the labels that passed QC, every structure, pre- and post-etch.
 
-Chip config.HOLDOUT_CHIP is held out to measure agreement with clean labels on unseen sites. Pre-etch
-images are few (about 160 vs 1600), so each batch is half pre-etch, half post-etch. Training runs on the
-CPU (about 1 s per step): this torch build's MPS backend fails on convolution backward on macOS 14.
+Wafer config.HOLDOUT_WAFER is left out of training; its labels measure agreement on an unseen wafer, and
+Hitachi's values on it stay an independent check of the whole chain. Each batch draws structures and the two
+kinds evenly, so the structures with fewer clean labels weigh as much as the others. At most MAX_PER labels
+of each structure and kind are loaded (spread over wafers), to bound the memory.
 
-Writes OUT/work/model/unet.pt and OUT/work/model/train_log.csv.
+Training runs on the CPU (about 1 s per step): this torch build's MPS backend still fails on convolution
+backward on macOS 14.
+
+Writes ROOT_OUT/model/unet.pt and ROOT_OUT/model/train_log.csv.
 """
 
 import csv
 import time
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -17,27 +22,35 @@ import torch
 import torch.nn.functional as F
 
 import config
-from pairs import read_sites
-from labels import read_qc
-from unet import MODEL_PATH, UNet, normalize
+from labels import label_path, read_qc
+from unet import UNet, model_path, normalize
 
 CROP = 192
 BATCH = 8
 BASE = 16
 SEED = 0
+MAX_PER = 240  # labels loaded per structure and kind, for training
+VAL_PER = 12  # held-out labels per structure and kind, to measure agreement on
 
 
 def load_set() -> dict:
-    chip_of = {(s["kind"], s["image"]): s["chip"] for s in read_sites()}
-    data = {"train": {"pre": [], "post": []}, "val": {"pre": [], "post": []}}
+    """{"train"|"val": {(structure, kind): [(img, mask), ...]}}"""
+    rng = np.random.default_rng(SEED)
+    groups: dict = {}
     for r in read_qc():
         if r["ok"] != "True":
             continue
-        kind, name = r["kind"], r["image"]
-        img = tifffile.imread(config.image(kind, name))
-        mask = cv2.imread(str(config.OUT / "work/labels" / kind / f"{name}.png"), cv2.IMREAD_GRAYSCALE) > 0
-        split = "val" if chip_of[(kind, name)] == config.HOLDOUT_CHIP else "train"
-        data[split][kind].append((img, mask))
+        split = "val" if int(r["wafer"]) == config.HOLDOUT_WAFER else "train"
+        groups.setdefault(split, {}).setdefault((r["structure"], r["kind"]), []).append(r)
+    data = {"train": {}, "val": {}}
+    for split, by in groups.items():
+        cap = MAX_PER if split == "train" else VAL_PER
+        for key, rows in by.items():
+            pick = [rows[i] for i in sorted(rng.choice(len(rows), size=min(cap, len(rows)), replace=False))]
+            data[split][key] = [
+                (tifffile.imread(Path(r["folder"]) / f"{r['image']}.tif"),
+                 cv2.imread(str(label_path(r["structure"], r["wafer"], r["kind"], r["image"])), cv2.IMREAD_GRAYSCALE) > 0)
+                for r in pick]
     return data
 
 
@@ -74,22 +87,26 @@ def evaluate(model, items) -> float:
     return float(np.mean(ious)) if ious else float("nan")
 
 
-def main(steps: int = 2400) -> None:
+def main(steps: int = 4000) -> None:
     torch.manual_seed(SEED)
     torch.set_num_threads(8)
     rng = np.random.default_rng(SEED)
     data = load_set()
-    print("train: " + ", ".join(f"{s} {k} {len(v)}" for s in data for k, v in data[s].items()), flush=True)
+    keys = sorted(data["train"])
+    print("train: labels " + ", ".join(f"{s} {k} {len(data['train'][(s, k)])}" for s, k in keys), flush=True)
     model = UNet(base=BASE)
     opt = torch.optim.AdamW(model.parameters(), lr=1e-3, weight_decay=1e-4)
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=1e-3, total_steps=steps, pct_start=0.1)
-    log = csv.writer(open(config.out("work/model/train_log.csv"), "w", newline=""))
-    log.writerow(["step", "loss", "val_iou_pre", "val_iou_post", "seconds"])
+    log = csv.writer(open(config.root_out(".work", "model", "train_log.csv"), "w", newline=""))
+    vkeys = sorted(data["val"])
+    log.writerow(["step", "loss", "seconds"] + [f"val_iou_{s}_{k}" for s, k in vkeys])
     t0, run = time.time(), 0.0
     for step in range(1, steps + 1):
-        pre = [data["train"]["pre"][i] for i in rng.integers(len(data["train"]["pre"]), size=BATCH // 2)]
-        post = [data["train"]["post"][i] for i in rng.integers(len(data["train"]["post"]), size=BATCH - BATCH // 2)]
-        imgs, masks = zip(*(augment(img, m, rng) for img, m in pre + post))
+        batch = []
+        for _ in range(BATCH):
+            items = data["train"][keys[rng.integers(len(keys))]]
+            batch.append(items[rng.integers(len(items))])
+        imgs, masks = zip(*(augment(img, m, rng) for img, m in batch))
         x = normalize(torch.from_numpy(np.stack(imgs))[:, None])
         y = torch.from_numpy(np.stack(masks).astype(np.float32))[:, None]
         loss = loss_fn(model(x), y)
@@ -98,9 +115,13 @@ def main(steps: int = 2400) -> None:
         opt.step()
         sched.step()
         run = 0.98 * run + 0.02 * loss.item() if step > 1 else loss.item()
-        if step % 300 == 0 or step == steps:
-            vp, vq = evaluate(model, data["val"]["pre"]), evaluate(model, data["val"]["post"][:40])
-            log.writerow([step, f"{run:.4f}", f"{vp:.4f}", f"{vq:.4f}", f"{time.time() - t0:.0f}"])
-            print(f"train: step {step}: loss {run:.4f}, held-out IoU pre {vp:.4f} post {vq:.4f} ({time.time() - t0:.0f} s)", flush=True)
-            torch.save({"state_dict": model.state_dict(), "base": BASE, "holdout_chip": config.HOLDOUT_CHIP, "step": step},
-                       config.out(MODEL_PATH))
+        if step % 500 == 0 or step == steps:
+            ious = [evaluate(model, data["val"][k]) for k in vkeys]
+            log.writerow([step, f"{run:.4f}", f"{time.time() - t0:.0f}"] + [f"{v:.4f}" for v in ious])
+            worst = min(zip(ious, vkeys)) if ious else (float("nan"), ("", ""))
+            print(f"train: step {step}: loss {run:.4f}, held-out W{config.HOLDOUT_WAFER} IoU mean "
+                  f"{np.nanmean(ious):.4f}, lowest {worst[0]:.4f} ({' '.join(worst[1])}) ({time.time() - t0:.0f} s)",
+                  flush=True)
+            torch.save({"state_dict": model.state_dict(), "base": BASE, "holdout_wafer": config.HOLDOUT_WAFER,
+                        "step": step}, config.root_out(".work", "model", "unet.pt"))
+    assert model_path() == config.ROOT_OUT / ".work" / "model" / "unet.pt"

@@ -1,47 +1,62 @@
-"""Step 1: indexes the images by site, then pairs each pre-etch site with its post-etch image, with design
-values and Hitachi results.
+"""Step 1 (per run): indexes the images by structure, then pairs each pre-etch structure with its post-etch image
+and Hitachi's results.
 
-A site is (chip, col, row): the chip number and the cell on the chip's 6x6 grid of test structures, read
-from each image's cond.txt (chip coordinates in um, 50 um pitch, counted from the run's smallest one).
+A site is (chip, grid_col, grid_row): the chip number and the cell on the chip's 6x6 grid of test structures,
+read from each image's cond.txt (chip coordinates in um, 50 um pitch). Columns and rows are numbered 1-6 from
+the run's smallest coordinate; the 1 um jitter some runs have between rows rounds away.
 
-Pairs are matched by site (chip, col, row), not by file name: in these two runs the same file name
-names different sites. Design width/gap follow config.design(); the rule is checked against every
-layout mask in the paired set. Hitachi values come from the post-etch .msr file.
+Pairs are matched by site, not by file name: in these runs the same file name names different structures.
+Hitachi's values are matched by site too, through the chip coordinate their .msr gives each result.
+
+Each image's scale (nm per pixel) comes from the Field_Size in its cond.txt: most fields are 2.0 um, but some
+runs were imaged at 2.0-2.05 um and some at 2.7 um.
 
 Writes OUT/work/sites.csv (every image's site) and OUT/work/pairs.csv.
 """
 
 import csv
 import re
-import sys
 from collections import defaultdict
-
-import numpy as np
-from PIL import Image
 
 import config
 
+SITE_COLS = ["kind", "image", "chip", "cx", "cy", "grid_col", "grid_row", "nm_per_px"]
+PAIR_COLS = ["structure", "wafer", "chip", "grid_col", "grid_row", "pre_image", "post_image",
+             "pre_nm_per_px", "post_nm_per_px",
+             "hitachi_pre_width", "hitachi_pre_gap", "hitachi_post_width", "hitachi_post_gap"]
+
+
+def read_cond(path) -> dict | None:
+    text = path.read_text(errors="replace")
+    chip = re.search(r"Chip_number\s+(\S+)", text)
+    xy = re.search(r"Chip_coordinate\s+(-?\d+) um, (-?\d+) um", text)
+    field = re.search(r"Field_Size\s+([\d.]+)", text)
+    if not (chip and xy and field):
+        return None
+    return {"chip": chip.group(1), "cx": int(xy.group(1)), "cy": int(xy.group(2)),
+            "nm_per_px": float(field.group(1)) * 1000 / config.PX}
+
 
 def index_sites() -> list[dict]:
-    """Every -02MS.tif of both runs with its chip, chip coordinate (um) and grid cell (col, row)."""
+    """Every -02MS.tif of both runs with its chip, chip coordinate (um), grid cell and scale."""
     sites = []
     for kind, folder in config.IMAGES.items():
         run = []
         for cond in sorted(folder.glob("*-02MS.tif_cnd/cond.txt")):
             name = cond.parent.name[: -len(".tif_cnd")]
-            if not config.image(kind, name).exists():
+            c = read_cond(cond)
+            if c is None or not config.image(kind, name).exists():
                 continue
-            text = cond.read_text(errors="replace")
-            chip = re.search(r"Chip_number\s+(\S+)", text).group(1)
-            cx, cy = map(int, re.search(r"Chip_coordinate\s+(\d+) um, (\d+) um", text).groups())
-            run.append({"kind": kind, "image": name, "chip": chip, "cx": cx, "cy": cy})
+            if c["nm_per_px"] > 10:  # a few stray overview images (13.5 um field): not a measurement
+                continue
+            run.append({"kind": kind, "image": name, **c})
         x0, y0 = min(s["cx"] for s in run), min(s["cy"] for s in run)
         for s in run:
-            s["col"] = round((s["cx"] - x0) / config.CELL_PITCH_UM)
-            s["row"] = round((s["cy"] - y0) / config.CELL_PITCH_UM)
+            s["grid_col"] = round((s["cx"] - x0) / config.CELL_PITCH_UM) + 1
+            s["grid_row"] = round((s["cy"] - y0) / config.CELL_PITCH_UM) + 1
         sites += run
     with open(config.out("work/sites.csv"), "w", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=["kind", "image", "chip", "cx", "cy", "col", "row"])
+        w = csv.DictWriter(f, fieldnames=SITE_COLS)
         w.writeheader()
         w.writerows(sites)
     return [{k: str(v) for k, v in s.items()} for s in sites]
@@ -51,57 +66,43 @@ def read_sites() -> list[dict]:
     return list(csv.DictReader(open(config.OUT / "work/sites.csv")))
 
 
-def _runs(line: np.ndarray) -> list[tuple[int, int]]:
-    d = np.diff(np.concatenate([[0], line.astype(np.int8), [0]]))
-    return list(zip(np.flatnonzero(d == 1), np.flatnonzero(d == -1)))
+def read_msr(path) -> dict[tuple[str, int, int], dict]:
+    """(chip, cx um, cy um) -> Hitachi's {"width", "gap"} at that site.
 
-
-def mask_design(path) -> tuple[int, int] | None:
-    """Design (vertical bar width, gap) of a TGAP layout mask, rounded to 50 nm; None if bars touch."""
-    m = np.array(Image.open(path).convert("L")) > 127
-    left = _runs(m[:, 2])
-    if len(left) != 1:
-        return None
-    r0, r1 = left[0]
-    row = _runs(m[(r0 + r1) // 2])
-    if len(row) < 2:
-        return None
-    gap = row[1][0] - row[0][1]
-    far = 20 if (r0 + r1) // 2 > 256 else 491
-    v = [r for r in _runs(m[far]) if r[1] > row[1][0] - 5]
-    if len(v) != 1:
-        return None
-    snap = lambda px: int(round(px * config.NM_PER_PX / 50) * 50)  # noqa: E731
-    return snap(v[0][1] - v[0][0]), snap(gap)
-
-
-def read_msr(path) -> dict[str, dict]:
-    """Post-etch image name -> Hitachi line width (Mean'), LWR/LER (3 sigma) and gap.
-
-    Each site has a width point (on its -01MS image) and a gap point (on its -02MS image) at the same chip
-    coordinate. A result header's last field is the value in 0.1 nm (1883.0 -> 188.3 nm in Results.xlsx).
+    A site's results share its chip coordinate (nm in the .msr). Width is the first "Width" result whose object
+    is a Line (its Mean', nm); Gap is the "Gap" result, whose header's last field is the value in 0.1 nm
+    (1883.0 -> 188.3 nm in Results.xlsx; "*" where Hitachi could not measure). Other results (Space, Pitch)
+    are left out.
     """
+    out: dict[tuple[str, int, int], dict] = {}
+    if path is None:
+        return out
     text = path.read_text(errors="replace")
-    width_at, gap_at = {}, {}
     for b in re.split(r"\n\s*\$result ", text)[1:]:
         head = b.split("\n", 1)[0].split()
-        p_no, key, value = int(head[2]), (head[3], head[4]), head[-1]
+        try:
+            cx, cy = (round(int(v) / 1000) for v in head[4].split(","))
+        except (IndexError, ValueError):
+            continue
+        site = out.setdefault((head[3], cx, cy), {"width": "", "gap": ""})
         kind = re.search(r"Measurement\s*:\s*(\w+)", b)
-        kind = kind.group(1) if kind else ""
-        info = dict(re.findall(r":\s*(Mean'|3Sigma(?:\([LR]\.E\.\))?)\s*:\s*([\d.]+) nm", b))
-        if kind == "Width":
-            width_at[key] = {
-                "hitachi_p_no": p_no,
-                "hitachi_width_nm": float(info["Mean'"]) if "Mean'" in info else "",
-                "hitachi_lwr_3s_nm": float(info["3Sigma"]) if "3Sigma" in info else "",
-                "hitachi_ler_left_3s_nm": float(info["3Sigma(L.E.)"]) if "3Sigma(L.E.)" in info else "",
-                "hitachi_ler_right_3s_nm": float(info["3Sigma(R.E.)"]) if "3Sigma(R.E.)" in info else "",
-            }
-        elif kind == "Gap":
-            tif = next((i for i in re.findall(r"&mp_image_name \d+ (\S+)", b) if i.endswith("-02MS.tif")), None)
-            if tif:
-                gap_at[key] = (tif[:-4], "" if value == "*" else float(value) / 10)
-    return {name: {**width_at.get(key, {}), "hitachi_gap_nm": gap} for key, (name, gap) in gap_at.items()}
+        obj = re.search(r"Object\s*:\s*(\S*)", b)
+        kind, obj = (kind.group(1) if kind else ""), (obj.group(1) if obj else "")
+        if kind == "Width" and obj == "Line" and site["width"] == "":
+            mean = re.search(r":\s*Mean'\s*:\s*([\d.]+) nm", b)
+            site["width"] = float(mean.group(1)) if mean else ""
+        elif kind == "Gap" and site["gap"] == "":
+            site["gap"] = "" if head[-1] == "*" else float(head[-1]) / 10
+    return out
+
+
+def hitachi_at(msr: dict, chip: str, cx: int, cy: int) -> dict:
+    """Hitachi's values at a site, allowing the 1-2 um by which runs place the same site apart."""
+    for dx in (0, -1, 1, -2, 2):
+        for dy in (0, -1, 1, -2, 2):
+            if (chip, cx + dx, cy + dy) in msr:
+                return msr[(chip, cx + dx, cy + dy)]
+    return {"width": "", "gap": ""}
 
 
 def main() -> None:
@@ -109,33 +110,30 @@ def main() -> None:
     post_at = defaultdict(list)
     for s in sites:
         if s["kind"] == "post":
-            post_at[(s["chip"], s["col"], s["row"])].append(s["image"])
-    masks = {p.stem: p for p in config.DESIGN_MASKS.glob("*/*.tif")}
-    hitachi = read_msr(config.POST_MSR)
+            post_at[(s["chip"], s["grid_col"], s["grid_row"])].append(s)
+    msr = {k: read_msr(config.MSR[k]) for k in ("pre", "post")}
 
-    rows, checked, disagree = [], 0, 0
-    for s in sorted((s for s in sites if s["kind"] == "pre"), key=lambda s: (s["chip"], int(s["row"]), int(s["col"]))):
-        col, row = int(s["col"]), int(s["row"])
-        w, g = config.design(col, row)
-        if s["image"] in masks and (d := mask_design(masks[s["image"]])) is not None:
-            checked += 1
-            disagree += d != (w, g)
-        match = post_at.get((s["chip"], s["col"], s["row"]), [])
-        post = match[0] if len(match) == 1 else ""
-        rows.append({"chip": s["chip"], "col": col, "row": row, "design_width_nm": w, "design_gap_nm": g,
-                     "pre_image": s["image"], "post_image": post, **hitachi.get(post, {})})
-    if disagree:
-        print(f"WARNING: {disagree} layout masks disagree with the design rule", file=sys.stderr)
-    cols = ["chip", "col", "row", "design_width_nm", "design_gap_nm", "pre_image", "post_image", "hitachi_p_no",
-            "hitachi_width_nm", "hitachi_gap_nm", "hitachi_lwr_3s_nm", "hitachi_ler_left_3s_nm", "hitachi_ler_right_3s_nm"]
+    rows = []
+    for s in sorted((s for s in sites if s["kind"] == "pre"),
+                    key=lambda s: (s["chip"], int(s["grid_row"]), int(s["grid_col"]))):
+        match = post_at.get((s["chip"], s["grid_col"], s["grid_row"]), [])
+        p = match[0] if len(match) == 1 else None
+        h_pre = hitachi_at(msr["pre"], s["chip"], int(s["cx"]), int(s["cy"]))
+        h_post = hitachi_at(msr["post"], p["chip"], int(p["cx"]), int(p["cy"])) if p else {"width": "", "gap": ""}
+        rows.append({"structure": config.STRUCTURE, "wafer": config.WAFER, "chip": s["chip"],
+                     "grid_col": int(s["grid_col"]), "grid_row": int(s["grid_row"]),
+                     "pre_image": s["image"], "post_image": p["image"] if p else "",
+                     "pre_nm_per_px": s["nm_per_px"], "post_nm_per_px": p["nm_per_px"] if p else "",
+                     "hitachi_pre_width": h_pre["width"], "hitachi_pre_gap": h_pre["gap"],
+                     "hitachi_post_width": h_post["width"], "hitachi_post_gap": h_post["gap"]})
     with open(config.out("work/pairs.csv"), "w", newline="") as f:
-        wr = csv.DictWriter(f, fieldnames=cols)
+        wr = csv.DictWriter(f, fieldnames=PAIR_COLS)
         wr.writeheader()
         wr.writerows(rows)
-    print(f"pairs: images pre {sum(s['kind'] == 'pre' for s in sites)}, post {sum(s['kind'] == 'post' for s in sites)}; "
-          f"{sum(bool(r['post_image']) for r in rows)}/{len(rows)} paired; design rule checked on "
-          f"{checked} layout masks, {disagree} disagree; Hitachi values for "
-          f"{sum(r.get('hitachi_width_nm', '') != '' for r in rows)} sites")
+    n = lambda k: sum(r[k] != "" for r in rows)  # noqa: E731
+    print(f"pairs {config.STRUCTURE} W{config.WAFER}: images pre {sum(s['kind'] == 'pre' for s in sites)}, "
+          f"post {sum(s['kind'] == 'post' for s in sites)}; {n('post_image')}/{len(rows)} paired; Hitachi "
+          f"pre W/G {n('hitachi_pre_width')}/{n('hitachi_pre_gap')}, post W/G {n('hitachi_post_width')}/{n('hitachi_post_gap')}")
 
 
 def read_pairs() -> list[dict]:

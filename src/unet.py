@@ -1,4 +1,4 @@
-"""The U-Net (Ronneberger et al. 2015): one-channel CD-SEM image -> footprint mask. Model, loading, prediction."""
+"""The U-Net (Ronneberger et al. 2015): one-channel SEM image -> footprint mask. Model, loading, prediction."""
 
 import cv2
 import numpy as np
@@ -54,14 +54,26 @@ def normalize(img: torch.Tensor) -> torch.Tensor:
     return (img - m) / s
 
 
-MODEL_PATH = "work/model/unet.pt"  # under config.OUT
+# The model is shared by every run. Labels are first made with SEED_MODEL, the U-Net trained on TGAP Wafer 1
+# alone (an earlier version of this analyzer), until a model trained on every structure exists.
+SEED_MODEL = config.PROJECT / "analysisOutput/etch_W1/work/model/unet.pt"
+# Inference runs on the GPU (MPS) where there is one: about 0.1 s per image against 1.1 s on the CPU, with the
+# same masks. Training stays on the CPU (backward still fails on MPS).
+DEVICE = torch.device("mps" if torch.backends.mps.is_available() else "cpu")
 
 
-def load() -> tuple[UNet, dict]:
-    ck = torch.load(config.OUT / MODEL_PATH, map_location="cpu")
+def model_path():
+    return config.ROOT_OUT / ".work" / "model" / "unet.pt"
+
+
+def load(path=None) -> tuple[UNet, dict]:
+    path = path or model_path()
+    ck = torch.load(path, map_location="cpu")
     model = UNet(base=ck["base"])
     model.load_state_dict(ck["state_dict"])
     model.eval()
+    model.to(DEVICE)
+    ck["path"] = str(path)
     return model, ck
 
 
@@ -69,13 +81,13 @@ def load() -> tuple[UNet, dict]:
 def predict(model: UNet, img: np.ndarray) -> np.ndarray:
     """Footprint mask: mean probability over the 4 flips > 0.5, specks under 300 px dropped (thin
     W=150 nm traces can be under 2000 px), holes under 500 px filled."""
-    x = normalize(torch.from_numpy(img.astype(np.float32))[None, None])
-    probs = []
-    for dims in ([], [2], [3], [2, 3]):
-        xi = torch.flip(x, dims) if dims else x
-        p = torch.sigmoid(model(xi))
-        probs.append(torch.flip(p, dims) if dims else p)
-    mask = torch.stack(probs).mean(0)[0, 0].numpy() > 0.5
+    dev = next(model.parameters()).device
+    x = normalize(torch.from_numpy(img.astype(np.float32))[None, None]).to(dev)
+    flips = ([], [2], [3], [2, 3])
+    xs = torch.cat([torch.flip(x, d) if d else x for d in flips])
+    p = torch.sigmoid(model(xs))
+    p = torch.stack([torch.flip(p[i:i + 1], d) if d else p[i:i + 1] for i, d in enumerate(flips)]).mean(0)
+    mask = p[0, 0].cpu().numpy() > 0.5
     n, lab, stats, _ = cv2.connectedComponentsWithStats(mask.astype(np.uint8), connectivity=8)
     keep = np.zeros(n, bool)
     keep[1:] = stats[1:, cv2.CC_STAT_AREA] >= 300
