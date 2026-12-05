@@ -17,8 +17,8 @@ Usage (from the folder holding etchAnalyzer):
   etchAnalyzer/.venv/bin/python -I etchAnalyzer/src/tgap_split.py --all      # W1..W9
 
 Writes only new files:
-  results/figures/tgap_split_W<w>.png
-  results/tgap_split_W<w>.csv
+  figures/tgap_split_W<w>.png
+  tgap_split_W<w>.csv
 """
 
 import argparse
@@ -198,8 +198,8 @@ def main() -> int:
     wafers = config.WAFERS if args.all else [args.wafer]
     for w in wafers:
         values = site_values(w)
-        out_png = config.root_out("results", "figures", f"tgap_split_W{w}.png")
-        out_csv = config.root_out("results", f"tgap_split_W{w}.csv")
+        out_png = config.root_out("figures", f"tgap_split_W{w}.png")
+        out_csv = config.root_out(f"tgap_split_W{w}.csv")
         figure(w, values, out_png, out_csv)
         print(f"tgap_split: W{w}: {out_png}")
     return 0

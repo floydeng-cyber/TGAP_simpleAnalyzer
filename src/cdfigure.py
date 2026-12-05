@@ -1,11 +1,11 @@
 """Critical-dimension sample figures for the 8 structures (raw nm, post - pre, never a deviation from a mean).
 
-  results/figures/cd_<S>.png       recipes (W1..W9) and chip positions on one axis: change of Width and of Gap
+  figures/cd_<S>.png       recipes (W1..W9) and chip positions on one axis: change of Width and of Gap
                                    (post - pre), with the sidewall (foot) and without it (top of the sidewall);
                                    FLG and TCL have no Gap, so only the Width panel is drawn
-  results/figures/hitachi_<S>.png  ours - Hitachi, per wafer: pre-etch, post-etch with and without the sidewall
+  figures/hitachi_<S>.png  ours - Hitachi, per wafer: pre-etch and post-etch (with the sidewall)
 
-Input: results/sidewall_sites.csv (sidewall.py) and results/hitachi_post_sites.csv (Hitachi's post-etch values).
+Input: sidewall_sites.csv (sidewall.py) and hitachi_post_sites.csv (Hitachi's post-etch values).
 Only Hitachi post-etch values measured at the 15 % threshold are used (ours is the 15 % foot); other rows are left
 out and counted in the printout. W5 is never drawn "without the sidewall" (its inner edge is not found).
 Not part of run.py: `python cdfigure.py [STRUCTURE ...]` (default: all 8).
@@ -42,7 +42,7 @@ HIDE_TOP = {5}  # wafers whose "without sidewall" values are not drawn
 
 def load(structure: str) -> list[dict]:
     """Sites of one structure; Hitachi's post-etch values are replaced by the 15 % rows of hitachi_post_sites.csv."""
-    res = config.ROOT_OUT / "results"
+    res = config.ROOT_OUT
     hit = {}
     for h in csv.DictReader(open(res / "hitachi_post_sites.csv")):
         if h["structure"] == structure:
@@ -157,7 +157,7 @@ def fig_cd(rows: list[dict], S: str) -> None:
                             Line2D([], [], marker="o", ls="", mfc="white", mec="#444", mew=1.4, ms=7, label="4 edge chips")],
                    loc="upper left", frameon=False, fontsize=TEXT, ncol=2, handletextpad=0.3, columnspacing=1.2)
     fig.suptitle(S, fontsize=26, fontweight="bold")
-    fig.savefig(config.root_out("results", "figures", f"cd_{S}.png"), dpi=200)
+    fig.savefig(config.root_out("figures", f"cd_{S}.png"), dpi=200)
     plt.close(fig)
 
 
@@ -168,21 +168,19 @@ def fig_hitachi(rows: list[dict], S: str) -> None:
     axes = axes[0]
     for ax, (q, name) in zip(axes, panels):
         k = "width" if q == "w" else "gap"
-        top = "post_width_top" if q == "w" else "post_gap_top"
-        series = (("pre-etch", PRE, -0.24, "pre_" + k, "hitachi_pre_" + k, "pre"),
-                  ("post, with sidewall", WITH, 0.0, "post_" + k, "hitachi_post_" + k, "post"),
-                  ("post, without sidewall", WITHOUT, 0.24, top, "hitachi_post_" + k, "post"))
+        series = (("pre-etch", PRE, -0.12, "pre_" + k, "hitachi_pre_" + k, "pre"),
+                  ("post, with sidewall", WITH, 0.12, "post_" + k, "hitachi_post_" + k, "post"))
         stats = {}
         ends = {}
         for lab, col, dx, ours, theirs, kind in series:
             ms_, ss_, xs = [], [], []
             for w in WAFERS:
                 d = []
-                for r in ([] if (lab.endswith("without sidewall") and w in HIDE_TOP) else rows):
+                for r in rows:
                     if r["wafer"] != w or not usable(r, q):
                         continue
                     a, h = num(r[ours]), num(r[theirs])
-                    if np.isfinite(a) and np.isfinite(h) and h > 0 and np.isfinite(num(r[top])):
+                    if np.isfinite(a) and np.isfinite(h) and h > 0:
                         d.append(a - h)
                 if len(d) >= 5:
                     xs.append(w)
@@ -201,10 +199,7 @@ def fig_hitachi(rows: list[dict], S: str) -> None:
         lo, hi = ax.get_ylim()
         R = hi - lo
         labs = list(ends)
-        want = [0.08 * R, -0.08 * R, ends[labs[2]][1]]  # pre-etch and post-with sit at 0 (agree with Hitachi): stack apart
-        ys = spread(want, lo, 0.1 * R)
-        # keep pre above "post with": spread() only raises, so shift the pair back to straddle 0
-        ys[0], ys[1] = (0.08 * R, -0.08 * R) if abs(ends[labs[2]][1]) > 0.2 * R else (ys[0], ys[1])
+        ys = spread([ends[l][1] for l in labs], lo, 0.1 * R)
         for lab, y in zip(labs, ys):
             ax.text(9.5, y, "  " + lab.replace(", ", " ").replace(" sidewall", "\n  sidewall") if "post" in lab else lab,
                     color=ends[lab][0], fontsize=TEXT, fontweight="bold", va="center", clip_on=False)
@@ -214,7 +209,7 @@ def fig_hitachi(rows: list[dict], S: str) -> None:
         style(ax)
         ax.set_xlim(0.4, 9.5)
     fig.suptitle(S, fontsize=26, fontweight="bold")
-    fig.savefig(config.root_out("results", "figures", f"hitachi_{S}.png"), dpi=200)
+    fig.savefig(config.root_out("figures", f"hitachi_{S}.png"), dpi=200)
     plt.close(fig)
 
 

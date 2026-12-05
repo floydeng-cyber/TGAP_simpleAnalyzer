@@ -15,8 +15,8 @@ pre-etch. Under it, the wafer means (+- SD across chips): the between-wafer leve
 
 Also one figure per wafer with every structure's pre-etch maps side by side (wafer_figures).
 
-Writes ROOT_OUT/results/hitachi_cd.csv (one row per Hitachi site), ROOT_OUT/results/figures/
-hitachi_wafermap_<structure>.png and ROOT_OUT/results/figures/hitachi_wafer_W<n>.png.
+Writes ROOT_OUT/hitachi_cd.csv (one row per Hitachi site), ROOT_OUT/figures/
+hitachi_wafermap_<structure>.png and ROOT_OUT/figures/hitachi_wafer_W<n>.png.
 """
 
 import csv
@@ -169,7 +169,7 @@ def wafer_figures(pre: dict) -> None:
             colorbar(fig, row_axes, norms[key], lims[key], 1,
                      f"{label}: deviation from\nthe structure's mean (nm)", fraction=0.01)
         fig.suptitle(f"Hitachi W{w}", fontsize=TEXT + 16, fontweight="bold")
-        fig.savefig(config.root_out("results", "figures", f"hitachi_wafer_W{w}.png"), dpi=300, bbox_inches="tight",
+        fig.savefig(config.root_out("figures", f"hitachi_wafer_W{w}.png"), dpi=300, bbox_inches="tight",
                     pad_inches=0.06)
         plt.close(fig)
 
@@ -189,7 +189,7 @@ def figure(structure, data, table) -> None:
         block(fig, gs, structure, key, label, data, wafers,
               [(k, f"{t} {label}" if k != "d" else f"Δ{label}") for k, t in rows], table, heads=b == 0)
     fig.suptitle(f"Hitachi {structure}", fontsize=TEXT + 16, fontweight="bold")
-    fig.savefig(config.root_out("results", "figures", f"hitachi_wafermap_{structure}.png"), dpi=300,
+    fig.savefig(config.root_out("figures", f"hitachi_wafermap_{structure}.png"), dpi=300,
                 bbox_inches="tight", pad_inches=0.06)
     plt.close(fig)
 
@@ -204,14 +204,14 @@ def main() -> None:
         figure(s, data, table)
         pre.update({(s, w): v for (k, w), v in data.items() if k == "pre"})
         print(f"hitachimap {s}: " + ", ".join(f"{k} W{w} {len(v)}" for (k, w), v in sorted(data.items())), flush=True)
-    with open(config.root_out("results", "hitachi_cd.csv"), "w", newline="") as f:
+    with open(config.root_out("hitachi_cd.csv"), "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=list(all_sites[0]))
         w.writeheader()
         w.writerows(all_sites)
-    with open(config.root_out("results", "hitachi_wafermap_by_chip.csv"), "w", newline="") as f:
+    with open(config.root_out("hitachi_wafermap_by_chip.csv"), "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=list(table[0]))
         w.writeheader()
         w.writerows(table)
     wafer_figures(pre)
-    print(f"hitachimap: {len(all_sites)} sites, figures in {config.ROOT_OUT / 'results' / 'figures'}")
+    print(f"hitachimap: {len(all_sites)} sites, figures in {config.ROOT_OUT / 'figures'}")
 

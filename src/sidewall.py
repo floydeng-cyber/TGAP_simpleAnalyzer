@@ -393,11 +393,8 @@ def main() -> None:
     import config
 
     rows = sites_table()
-    path = config.root_out("results", "sidewall_sites.csv")
+    path = config.root_out("sidewall_sites.csv")
     write(rows, path)
-    # TGAP alone, in the columns the TGAP-only table always had (cdfigure's input)
-    extra = {k for k in rows[0] if "wall_face" in k or k == "note"}
-    write([r for r in rows if r["structure"] == "TGAP"], config.root_out("results", "tgap_sidewall_sites.csv"), extra)
     print(f"sidewall: {len(rows)} sites -> {path}")
 
 

@@ -1,7 +1,7 @@
 """Optional summary figure step: raw Ours - Hitachi (nm) difference across all structures and wafers.
 
-Reads ROOT_OUT/results/metrics_all.csv and writes:
-  ROOT_OUT/results/figures/compare_hitachi_summary.png
+Reads ROOT_OUT/metrics_all.csv and writes:
+  ROOT_OUT/figures/compare_hitachi_summary.png
 """
 
 import matplotlib
@@ -172,7 +172,7 @@ def main() -> None:
     fig.legend(handles=handles, loc="upper center", bbox_to_anchor=(0.5, 0.905), ncol=3,
                fontsize=TEXT + 1, frameon=False, handletextpad=0.5, columnspacing=2.2)
 
-    out_path = config.root_out("results", "figures", "compare_hitachi_summary.png")
+    out_path = config.root_out("figures", "compare_hitachi_summary.png")
     fig.savefig(out_path, dpi=300, bbox_inches="tight", pad_inches=0.08)
     plt.close(fig)
     print(f"compare_hitachi: wrote {out_path}")

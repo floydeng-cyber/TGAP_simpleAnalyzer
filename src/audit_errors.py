@@ -1,9 +1,9 @@
 """Export annotated contact sheets for confirmed and suspected segmentation/measurement errors.
 
-Reads ROOT_OUT/results/metrics_all.csv and the saved pre/post images and U-Net masks, then writes:
-  ROOT_OUT/results/error_review/error_sites.csv
-  ROOT_OUT/results/error_review/confirmed_<STRUCTURE>_p<n>.png
-  ROOT_OUT/results/error_review/suspected_<STRUCTURE>_p<n>.png
+Reads ROOT_OUT/metrics_all.csv and the saved pre/post images and U-Net masks, then writes:
+  ROOT_OUT/error_review/error_sites.csv
+  ROOT_OUT/error_review/confirmed_<STRUCTURE>_p<n>.png
+  ROOT_OUT/error_review/suspected_<STRUCTURE>_p<n>.png
 
 Each tile shows: Pre-etch SEM + green mask contour | Post-etch SEM + magenta mask contour,
 with wafer, chip, cell, error reason, and measured vs Hitachi values (nm) in the header.
@@ -170,13 +170,13 @@ def main() -> int:
     ap.add_argument("--all", action="store_true", help="render every confirmed site without capping systematic FOV cuts")
     args = ap.parse_args()
 
-    out_dir = config.ROOT_OUT / "results" / "error_review"
+    out_dir = config.ROOT_OUT / "error_review"
     out_dir.mkdir(parents=True, exist_ok=True)
     for old in out_dir.glob("*.png"):
         old.unlink()
 
     runs = config.find_runs()
-    rows = list(csv.DictReader(open(config.ROOT_OUT / "results" / "metrics_all.csv")))
+    rows = list(csv.DictReader(open(config.ROOT_OUT / "metrics_all.csv")))
     flagged = classify(rows)
 
     by_group: dict[tuple[str, str], list[dict]] = defaultdict(list)

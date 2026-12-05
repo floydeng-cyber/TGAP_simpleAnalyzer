@@ -1,7 +1,7 @@
 """TGAP comparison: with sidewall (foot) vs. without sidewall (top CD) against Hitachi CD-SEM.
 
 Outputs one clean 2 x 2 figure:
-  analysisOutput/etch/results/figures/compare_tgap_wall_vs_hitachi.png
+  analysisOutput/etch/figures/compare_tgap_wall_vs_hitachi.png
     Top row:    Post-etch Width (nm) and Post-etch Gap (nm), with Pre-etch mean reference
     Bottom row: ΔWidth = post - pre (nm) and ΔGap = post - pre (nm), with y = 0 reference
   Three curves in every panel across W1-W9:
@@ -46,10 +46,10 @@ def load_data() -> dict[str, dict[int, tuple[float, float]]]:
     """Return {series_key: {wafer: (mean, sd)}} over matched TGAP sites."""
     metrics = {
         (int(r["wafer"]), r["chip"], r["grid_col"], r["grid_row"]): r
-        for r in csv.DictReader(open(config.ROOT_OUT / "results" / "metrics_all.csv"))
+        for r in csv.DictReader(open(config.ROOT_OUT / "metrics_all.csv"))
         if r["structure"] == "TGAP"
     }
-    ow_rows = list(csv.DictReader(open(config.ROOT_OUT / "results" / "tgap_outerwall_removed_sites.csv")))
+    ow_rows = list(csv.DictReader(open(config.ROOT_OUT / "tgap_outerwall_removed_sites.csv")))
 
     keys = (
         "pre_w", "post_w_foot", "post_w_top", "hit_post_w",
@@ -168,7 +168,7 @@ def main() -> int:
                loc="upper center", bbox_to_anchor=(0.5, 0.93), ncol=4, fontsize=TEXT + 1, frameon=False)
     fig.tight_layout(rect=(0, 0, 1, 0.89))
 
-    out_path = config.root_out("results", "figures", "compare_tgap_wall_vs_hitachi.png")
+    out_path = config.root_out("figures", "compare_tgap_wall_vs_hitachi.png")
     fig.savefig(out_path, dpi=300, bbox_inches="tight", pad_inches=0.08)
     plt.close(fig)
     print(f"compare_tgap_wall_vs_hitachi: wrote {out_path}")

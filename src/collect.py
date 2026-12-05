@@ -42,7 +42,7 @@ def gap_ok(r) -> bool:
 
 
 def read_all() -> list[dict]:
-    return list(csv.DictReader(open(config.ROOT_OUT / "results" / "metrics_all.csv")))
+    return list(csv.DictReader(open(config.ROOT_OUT / "metrics_all.csv")))
 
 
 def agreement(ours, theirs) -> dict:
@@ -94,11 +94,11 @@ def main() -> None:
         rs = list(csv.DictReader(open(path)))
         rows += rs
         summ.append({"structure": s, "wafer": w, **summary(rs)})
-    with open(config.root_out("results", "metrics_all.csv"), "w", newline="") as f:
+    with open(config.root_out("metrics_all.csv"), "w", newline="") as f:
         wr = csv.DictWriter(f, fieldnames=COLS)
         wr.writeheader()
         wr.writerows(rows)
-    with open(config.root_out("results", "summary_by_run.csv"), "w", newline="") as f:
+    with open(config.root_out("summary_by_run.csv"), "w", newline="") as f:
         wr = csv.DictWriter(f, fieldnames=list(summ[0]))
         wr.writeheader()
         wr.writerows([{k: (f"{v:.2f}" if isinstance(v, float) and np.isfinite(v) else "" if isinstance(v, float) else v)

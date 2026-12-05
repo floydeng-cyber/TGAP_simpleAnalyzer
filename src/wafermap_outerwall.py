@@ -13,9 +13,9 @@ where the profile falls halfway from the band's peak to the dark inside (the def
 etchAnalyzer-hitachi.measure.inner_cd). V uses its straight part (same rows as Width); H uses its tip's centre row.
 
 Nothing existing is overwritten: this writes only
-  results/figures/wafermap_TGAP_outerwall_removed.png
-  results/wafermap_TGAP_outerwall_removed_by_chip.csv
-  results/tgap_outerwall_removed_sites.csv
+  figures/wafermap_TGAP_outerwall_removed.png
+  wafermap_TGAP_outerwall_removed_by_chip.csv
+  tgap_outerwall_removed_sites.csv
 """
 
 import csv
@@ -214,7 +214,7 @@ def figure(structure, paired, runs, table) -> None:
         wm.block(fig, gs, structure, key, ok, label, paired, wafers, table, heads=b == 0,
                  field=f"d_{key}_net", qty_name=f"d_{key}_net")
     fig.suptitle(f"{structure} (no outer wall)", fontsize=wm.TEXT + 16, fontweight="bold")
-    fig.savefig(config.root_out("results", "figures", "wafermap_TGAP_outerwall_removed.png"), dpi=300,
+    fig.savefig(config.root_out("figures", "wafermap_TGAP_outerwall_removed.png"), dpi=300,
                 bbox_inches="tight", pad_inches=0.06)
     plt.close(fig)
 
@@ -224,17 +224,17 @@ def main() -> None:
     paired, audit = build()
     table = []
     figure(STRUCTURE, paired, config.find_runs(), table)
-    with open(config.root_out("results", "wafermap_TGAP_outerwall_removed_by_chip.csv"), "w", newline="") as f:
+    with open(config.root_out("wafermap_TGAP_outerwall_removed_by_chip.csv"), "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=list(table[0]))
         w.writeheader()
         w.writerows(table)
-    with open(config.root_out("results", "tgap_outerwall_removed_sites.csv"), "w", newline="") as f:
+    with open(config.root_out("tgap_outerwall_removed_sites.csv"), "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=list(audit[0]))
         w.writeheader()
         w.writerows(audit)
     n = sum(1 for r in audit if r["wall_left"])
     print(f"outerwall: {len(audit)} paired sites, {n} with bands; {len(table)} chip values; "
-          f"figures in {config.ROOT_OUT / 'results' / 'figures'}")
+          f"figures in {config.ROOT_OUT / 'figures'}")
 
 
 if __name__ == "__main__":

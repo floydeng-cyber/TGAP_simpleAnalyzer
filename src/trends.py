@@ -1,7 +1,7 @@
 """Optional summary figure step: Pre -> Post CD dumbbell trends across all 8 structures and 9 wafers.
 
-Reads ROOT_OUT/results/metrics_all.csv (filtered with collect.width_ok / collect.gap_ok to match
-summary_by_run.csv) and writes two figures to ROOT_OUT/results/figures/:
+Reads ROOT_OUT/metrics_all.csv (filtered with collect.width_ok / collect.gap_ok to match
+summary_by_run.csv) and writes two figures to ROOT_OUT/figures/:
   - trend_pre_post_width.png  (2 x 4 grid, all 8 structures)
   - trend_pre_post_gap.png    (2 x 3 grid, the 6 structures with Gap)
 """
@@ -105,7 +105,7 @@ def _plot_grid(rows: list[dict], structures: list[str], key: str, ok, nrows: int
     fig.legend(handles=handles, loc="upper center", bbox_to_anchor=(0.5, 0.925), ncol=2,
                fontsize=TEXT + 1, frameon=False, handletextpad=0.5, columnspacing=2.0)
     fig.subplots_adjust(left=0.06, right=0.985, bottom=0.07, top=0.84, wspace=0.08, hspace=0.18)
-    fig.savefig(config.root_out("results", "figures", out_name), dpi=300, bbox_inches="tight", pad_inches=0.08)
+    fig.savefig(config.root_out("figures", out_name), dpi=300, bbox_inches="tight", pad_inches=0.08)
     plt.close(fig)
 
 
@@ -121,7 +121,7 @@ def main() -> None:
         rows, gap_structures, "gap", gap_ok, 2, 3,
         "Pre → Post Gap", GAP_POST, GAP_BAR, "trend_pre_post_gap.png",
     )
-    print(f"trends: wrote trend_pre_post_width.png and trend_pre_post_gap.png to {config.ROOT_OUT / 'results' / 'figures'}")
+    print(f"trends: wrote trend_pre_post_width.png and trend_pre_post_gap.png to {config.ROOT_OUT / 'figures'}")
 
 
 if __name__ == "__main__":

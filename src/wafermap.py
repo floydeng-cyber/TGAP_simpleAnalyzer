@@ -11,8 +11,8 @@ A chip's deviation is computed cell-by-cell against each cell's wafer median (so
 chip do not shift it), then centred on the 5-chip mean. A wafer's baseline level uses the cells shared across
 all wafers (or the wafer's own cells if fewer than MIN_COMMON are shared).
 
-Writes ROOT_OUT/results/figures/wafermap_<structure>.png, ROOT_OUT/results/figures/wafer_W<n>.png,
-and ROOT_OUT/results/wafermap_by_chip.csv.
+Writes ROOT_OUT/figures/wafermap_<structure>.png and ROOT_OUT/wafermap_by_chip.csv; the optional
+step `wafers` (wafers.py) writes figures/wafer_W<n>.png.
 """
 
 import csv
@@ -317,7 +317,7 @@ def wafer(ax, values: dict, mean: float, norm, scale: float | tuple = BLOCK_SCAL
     ax.axis("off")
 
 
-def block(fig, gs, structure, key, ok, label, paired, wafers, table, heads: bool,
+def block(fig, gs, r0, structure, key, ok, label, paired, wafers, table, heads: bool,
           field: str | None = None, qty_name: str | None = None) -> None:
     """One critical dimension: Δ wafer maps (5 paired chips) + wafer-mean strip underneath."""
     col = field or f"d_{key}"
@@ -334,7 +334,7 @@ def block(fig, gs, structure, key, ok, label, paired, wafers, table, heads: bool
     cmap, norm = zero_anchored_cmap(vmin, vmax, all_v)
     axes_maps = []
     for j, w in enumerate(wafers):
-        ax = fig.add_subplot(gs[0, j])
+        ax = fig.add_subplot(gs[r0, j])
         vals, common = maps[w]
         m = means[w]
         wafer(ax, vals, m, norm, scale=BLOCK_SCALE, fontsize=BLOCK_FONT, grid=False, fmt="+.1f",
@@ -351,8 +351,11 @@ def block(fig, gs, structure, key, ok, label, paired, wafers, table, heads: bool
                fontsize=TEXT + 1)
     mu = [means[w] for w in wafers]
     sd = [float(np.std([v for v, _ in maps[w][0].values()], ddof=1)) if len(maps[w][0]) > 1 else 0.0 for w in wafers]
-    strip(fig.add_subplot(gs[1, :]), wafers, mu, sd, f"Δ{label}\n(nm)")
-    colorbar_minmax(fig, axes_maps, cmap, norm, vmin, vmax, f"Δ{label} (nm)", n_rows=1, signed=True)
+    strip(fig.add_subplot(gs[r0 + 1, :len(wafers)]), wafers, mu, sd, f"Δ{label}\n(nm)")
+    holder = fig.add_subplot(gs[r0, len(wafers)])  # own column: every row and strip keeps the same x-positions
+    holder.axis("off")
+    cax = holder.inset_axes([0.0, 0.1, 0.22, 0.8])
+    colorbar_minmax(fig, cax, cmap, norm, vmin, vmax, f"Δ{label} (nm)", n_rows=1, signed=True, is_cax=True)
 
 
 def read_post_all(structure) -> dict[int, list[dict]]:
@@ -369,12 +372,13 @@ def figure(structure, paired, runs, table) -> None:
     keys = [("width", width_ok, "Width")] + ([("gap", gap_ok, "Gap")] if HAS_GAP[structure] else [])
     nk = len(keys)
     fig = plt.figure(figsize=(2.1 * len(wafers) + 1.4, (2.35 + 1.1) * nk + 0.6), layout="constrained")
-    outer = fig.add_gridspec(nk, 1, hspace=0.08)
+    # one gridspec for every row: all maps and strips share exactly the same column positions
+    gs = fig.add_gridspec(2 * nk, len(wafers) + 1, height_ratios=[1, 0.55] * nk,
+                          width_ratios=[1] * len(wafers) + [0.45], hspace=0.08, wspace=0.02)
     for b, (key, ok, label) in enumerate(keys):
-        gs = outer[b].subgridspec(2, len(wafers), height_ratios=[1, 0.55], hspace=0.05, wspace=0.02)
-        block(fig, gs, structure, key, ok, label, paired, wafers, table, heads=b == 0)
+        block(fig, gs, 2 * b, structure, key, ok, label, paired, wafers, table, heads=b == 0)
     fig.suptitle(structure, fontsize=TEXT + 16, fontweight="bold")
-    fig.savefig(config.root_out("results", "figures", f"wafermap_{structure}.png"), dpi=300, bbox_inches="tight",
+    fig.savefig(config.root_out("figures", f"wafermap_{structure}.png"), dpi=300, bbox_inches="tight",
                 pad_inches=0.06)
     plt.close(fig)
 
@@ -434,9 +438,16 @@ def wafer_figures(rows: list[dict], runs: dict) -> None:
             colorbar_minmax(fig, row_axes, cmap, norm, vmin, vmax, f"Δ{label} (nm)", n_rows=1,
                             fraction=0.01, signed=True)
         fig.suptitle(f"W{w}", fontsize=TEXT + 16, fontweight="bold")
-        fig.savefig(config.root_out("results", "figures", f"wafer_W{w}.png"), dpi=300, bbox_inches="tight",
+        fig.savefig(config.root_out("figures", f"wafer_W{w}.png"), dpi=300, bbox_inches="tight",
                     pad_inches=0.06)
         plt.close(fig)
+
+
+def wafers_main() -> None:
+    """Optional step `wafers` (run through wafers.py): one figure per wafer (wafer_W<n>.png)."""
+    plt.rcParams.update(STYLE)
+    wafer_figures(read_all(), config.find_runs())
+    print(f"wafers: figures in {config.ROOT_OUT / 'figures'}")
 
 
 def main() -> None:
@@ -448,9 +459,8 @@ def main() -> None:
         rs = [r for r in rows if r["structure"] == s]
         if rs:
             figure(s, rs, runs, table)
-    wafer_figures(rows, runs)
-    with open(config.root_out("results", "wafermap_by_chip.csv"), "w", newline="") as f:
+    with open(config.root_out("wafermap_by_chip.csv"), "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=list(table[0]))
         w.writeheader()
         w.writerows(table)
-    print(f"wafermap: {len(table)} chip values; figures in {config.ROOT_OUT / 'results' / 'figures'}")
+    print(f"wafermap: {len(table)} chip values; figures in {config.ROOT_OUT / 'figures'}")

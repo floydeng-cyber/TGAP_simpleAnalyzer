@@ -14,6 +14,14 @@ ANALYZER = Path(__file__).resolve().parent.parent
 PROJECT = ANALYZER.parent
 ROOT_OUT = PROJECT / "analysisOutput" / "etch"  # replaced by run.py -o
 
+
+def hitachi_work(name: str) -> Path:
+    """Hitachi research files (recipe, repro, edges, edge_compare): ROOT_OUT/.work/hitachi/<name>."""
+    p = ROOT_OUT / ".work" / "hitachi" / name
+    p.parent.mkdir(parents=True, exist_ok=True)
+    return p
+
+
 # --- inputs (read only)
 PRE_ROOT = PROJECT / "02_HitachiRun02_9waferProcess_preEtch"  # <S>/<S>_Part*/<date>_<time>_<nn>-<S>_Jan20_W<n>/
 POST_ROOT = PROJECT / "03_HitachiRun03_9waferProcess-postETCH"  # <S>/<date>_<time>_<nn>-<S>_Mar20_W<n>[P1]/

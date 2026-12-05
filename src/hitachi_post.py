@@ -16,7 +16,7 @@ Rule (validated on pre-etch, where the same rows reproduce the .msr values behin
   the JPG value (source "jpg"). JPG and .msr differ by more than 1 nm at about 10 % of TGAP sites.
 - Empty values (Hitachi measured nothing) stay empty.
 
-Writes ROOT_OUT/results/hitachi_post_sites.csv and prints ours - Hitachi (post_ok, not merged / not connected).
+Writes ROOT_OUT/hitachi_post_sites.csv and prints ours - Hitachi (post_ok, not merged / not connected).
 """
 
 import csv
@@ -88,11 +88,11 @@ def report(sites, metrics) -> None:
 
 
 def main() -> None:
-    recipe = list(csv.DictReader(open(config.root_out("results/hitachi_recipe.csv"))))
+    recipe = list(csv.DictReader(open(config.hitachi_work("hitachi_recipe.csv"))))
     metrics = {(r["structure"], r["wafer"], r["chip"], r["grid_col"], r["grid_row"]): r
-               for r in csv.DictReader(open(config.root_out("results/metrics_all.csv")))}
+               for r in csv.DictReader(open(config.root_out("metrics_all.csv")))}
     sites = build(recipe, metrics)
-    with open(config.root_out("results/hitachi_post_sites.csv"), "w", newline="") as f:
+    with open(config.root_out("hitachi_post_sites.csv"), "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=COLS)
         w.writeheader()
         w.writerows(sites)

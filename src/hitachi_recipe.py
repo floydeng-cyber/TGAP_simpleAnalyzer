@@ -12,7 +12,7 @@ A site is (chip, grid_col, grid_row) as in pairs.py: the grid cell comes from th
 the run's smallest coordinate (of its -02MS.tif sites, as pairs.py does; of all its images if it has none), so a
 width image and a gap image of the same site get the same cell and match the rows of metrics_all.csv.
 
-Writes ROOT_OUT/results/hitachi_recipe.csv (one row per measurement JPG).
+Writes ROOT_OUT/.work/hitachi/hitachi_recipe.csv (one row per measurement JPG).
 """
 
 import csv
@@ -91,7 +91,7 @@ def main() -> None:
         for kind in ("pre", "post"):
             rows += run_rows(structure, wafer, kind, folders[kind])
         print(f"hitachi_recipe {structure} W{wafer}: {len(rows)} rows so far")
-    with open(config.root_out("results/hitachi_recipe.csv"), "w", newline="") as f:
+    with open(config.hitachi_work("hitachi_recipe.csv"), "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=COLS, extrasaction="ignore")
         w.writeheader()
         w.writerows(rows)

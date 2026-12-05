@@ -33,14 +33,15 @@ STEPS = {  # step: (module, per run?, output that marks it done: under OUT for a
     "train": ("train", False, ".work/model/unet.pt"),
     "analyze": ("analyze", True, "metrics.csv"),
     "postmap": ("postmap", True, "post_all.csv"),
-    "collect": ("collect", False, "results/metrics_all.csv"),
-    "overview": ("overview", False, "results/figures/overview_agreement.png"),
-    "wafermap": ("wafermap", False, "results/wafermap_by_chip.csv"),
-    "hitachimap": ("hitachimap", False, "results/hitachi_cd.csv"),
+    "collect": ("collect", False, "metrics_all.csv"),
+    "overview": ("overview", False, "figures/overview_agreement.png"),
+    "wafermap": ("wafermap", False, "wafermap_by_chip.csv"),
+    "wafers": ("wafers", False, "figures/wafer_W1.png"),
+    "hitachimap": ("hitachimap", False, "hitachi_cd.csv"),
     "summarize": ("summarize", True, "summary_by_grid.csv"),
     "spatial": ("spatial", True, "figures/spatial_wafer.png"),
-    "trends": ("trends", False, "results/figures/trend_pre_post_width.png"),
-    "compare_hitachi": ("compare_hitachi", False, "results/figures/compare_hitachi_summary.png"),
+    "trends": ("trends", False, "figures/trend_pre_post_width.png"),
+    "compare_hitachi": ("compare_hitachi", False, "figures/compare_hitachi_summary.png"),
 }
 SUMMARIES = {"collect", "wafermap"}  # all-run steps redone when a per-run step has rewritten a run
 DEFAULT = ["pairs", "labels", "train", "analyze", "postmap", "collect", "wafermap"]

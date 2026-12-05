@@ -28,7 +28,7 @@ GAP_STRUCTURES = [s for s in config.STRUCTURES if HAS_GAP[s]]
 
 
 def save(fig, name):
-    fig.savefig(config.root_out("results", "figures", name), dpi=300, bbox_inches="tight", pad_inches=0.08)
+    fig.savefig(config.root_out("figures", name), dpi=300, bbox_inches="tight", pad_inches=0.08)
     plt.close(fig)
 
 
@@ -202,4 +202,4 @@ def main() -> None:
     figure_agreement(rows)
     figure_change(rows)
     figure_transfer(rows)
-    print(f"overview: figures in {config.ROOT_OUT / 'results' / 'figures'}")
+    print(f"overview: figures in {config.ROOT_OUT / 'figures'}")
